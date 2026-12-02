@@ -1,0 +1,14 @@
+Dockerfile
+*.md
+*.pyc
+*.pyo
+*.pyd
+__pycache__
+.pytest_cache
+.idea
+.git
+.gitignore
+.github
+.DS_Store
+temp_files
+file_system_backend

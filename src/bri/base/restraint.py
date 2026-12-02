@@ -23,7 +23,18 @@ def _angle_key(a1: str, a2: str, a3: str) -> tuple[str, str, str]:
     return (a1, a2, a3) if a1 <= a3 else (a3, a2, a1)
 
 
-ATOMIC_RADII = {"O": 1.4, "N": 1.5, "C": 1.7, "H": 1.0, "S": 1.85}
+ATOMIC_RADII = {
+    "H": 1.1,
+    "C": 1.7,
+    "N": 1.5,
+    "O": 1.5,
+    "F": 1.47,
+    "P": 1.8,
+    "S": 1.8,
+    "Cl": 1.75,
+    "SE": 1.8,
+    "I": 1.98,
+}
 # ── Bond length restraints (Angstrom) ─────────────────────────
 
 #: Default bond lengths keyed by canonical atom pair.
@@ -65,6 +76,7 @@ RESIDUE_BOND_LENGTHS: dict[str, dict[tuple[str, str], dict[str, float]]] = {
     "CYS": {
         _bond_key("CA", "CB"): {"mean": 1.526, "std": 0.013},
         _bond_key("CB", "SG"): {"mean": 1.812, "std": 0.016},
+        _bond_key("SG", "SG"): {"mean": 2.033, "std": 0.016},
     },
     "GLN": {
         _bond_key("CA", "CB"): {"mean": 1.535, "std": 0.022},
@@ -218,6 +230,7 @@ RESIDUE_BOND_ANGLES: dict[str, dict[tuple[str, str, str], dict[str, float]]] = {
         _angle_key("N", "CA", "CB"): {"mean": 110.8, "std": 1.5},
         _angle_key("CB", "CA", "C"): {"mean": 111.5, "std": 1.2},
         _angle_key("CA", "CB", "SG"): {"mean": 114.2, "std": 1.1},
+        _angle_key("CB", "SG", "SG"): {"mean": 104.3, "std": 2.3},
     },
     "GLN": {
         _angle_key("N", "CA", "CB"): {"mean": 110.6, "std": 1.8},

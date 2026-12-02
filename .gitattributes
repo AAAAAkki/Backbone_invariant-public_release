@@ -1,5 +1,13 @@
 # Auto detect text files and perform LF normalization
-*          text=auto
+* text=auto
+# enforce text on certain files
+*.py text
+*.html text
+*.csv text
+*.json text
+*.cif text
+*.pdb text
+*.bcif binary
 
 #
 # The above will handle all files NOT found below
@@ -70,4 +78,3 @@
 .gitattributes export-ignore
 .gitignore     export-ignore
 .gitkeep       export-ignore
-

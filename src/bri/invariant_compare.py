@@ -32,9 +32,10 @@ import pandas as pd
 from scipy.spatial import cKDTree  # pyright:ignore[reportAttributeAccessIssue]
 from sklearn.neighbors import BallTree
 
+from .base.math_base import DataArray, FloatArray, IntArray, get_RMSD
+from .invariant import BRI_COLUMNS, get_invariant
 from .structure import ProteinChain
-from .invariant import invariant_ext, get_invariant, BRI_COLUMNS
-from .base.math_base import IntArray, FloatArray, get_RMSD
+from .structure.util import split_groups
 
 __all__ = [
     "extract_chain_info",
@@ -49,22 +50,48 @@ __all__ = [
 ]
 
 
+#: Columns that identify a chain in invariant tables.
+_CHAIN_KEYS = ("pdb_id", "model_id", "chain_id")
+
+#: Distance metrics of :func:`group_invariant_compare`.
+_METRICS = ("chebyshev", "rms")
+
+
 def extract_chain_info(df: pd.DataFrame) -> pd.DataFrame:
     """Collapse per-residue invariants into one row per chain.
 
-    :param df: Per-residue invariant DataFrame with a ``residue_label`` column.
+    :param df: Per-residue invariant DataFrame with a ``residue_label``
+        column. It is not modified.
     :return: One row per chain (``pdb_id``, ``model_id``, ``chain_id``,
-        ``chain_length``) with its residue sequence joined into ``seq``.
+        ``chain_length``), in order of first appearance, with its residue
+        sequence joined into ``seq``.
     """
-
-    df["residue_label_ascii"] = df["residue_label"].apply(ord)
     chains = (
-        df.groupby(["pdb_id", "model_id", "chain_id", "chain_length"], sort=False)
+        df.groupby([*_CHAIN_KEYS, "chain_length"], sort=False)
         .agg({"residue_label": lambda x: "".join(x)})
         .reset_index()
     )
-    chains = chains.rename(columns={"residue_label": "seq"})
-    return chains
+    return chains.rename(columns={"residue_label": "seq"})
+
+
+def _as_2d(
+    neighbours: tuple[FloatArray, IntArray], n_queries: int
+) -> tuple[FloatArray, IntArray]:
+    """Tree-query results as ``(n_queries, k)`` arrays, also for ``k=1``.
+
+    :class:`scipy.spatial.cKDTree` returns 1-D arrays when ``k`` is 1.
+    """
+    distances, indices = neighbours
+    return (
+        np.reshape(distances, (n_queries, -1)),
+        np.reshape(indices, (n_queries, -1)),
+    )
+
+
+def _sequence_codes(df: pd.DataFrame, chain_len: int) -> FloatArray:
+    """Residue labels as character codes, one vector per chain."""
+    codes = df.assign(residue_label_ascii=df["residue_label"].map(ord))
+    return coordinate_value_reshape(codes, chain_len, ["residue_label_ascii"])
 
 
 def organise_dup_output(
@@ -176,14 +203,35 @@ def coordinate_value_reshape(
 ) -> FloatArray:
     """Reshape per-residue invariant values into one long vector per chain.
 
+    With the columns ``pdb_id``, ``model_id`` and ``chain_id``, the rows are
+    taken chain by chain, in order of first appearance (the order of
+    :func:`extract_chain_info`), and in their order within each chain; the
+    rows of a chain need not be next to each other. Without them, every
+    *chain_len* consecutive rows are one chain.
+
     :param df: Per-residue invariant DataFrame for a set of equal-length chains.
     :param chain_len: Number of residues per chain.
     :param cols: Columns to pack into the vector. Defaults to
         :data:`BRI_COLUMNS`.
     :return: Array of shape ``(n_chains, len(cols) * chain_len)`` with NaNs
         replaced by ``0.0``.
+    :raises ValueError: A chain does not have *chain_len* rows.
     """
     coordinate_value = df.loc[:, cols].to_numpy(dtype=float)
+    if all(key in df.columns for key in _CHAIN_KEYS):
+        keys = zip(*(df[key].tolist() for key in _CHAIN_KEYS))
+        rows: dict[str, DataArray] = {"row": np.arange(len(df))}
+        groups = list(split_groups(rows, keys))
+        for key, group in groups:
+            if len(group["row"]) != chain_len:
+                raise ValueError(
+                    f"Chain {key} has {len(group['row'])} rows, not {chain_len}"
+                )
+        if groups:
+            order = np.concatenate([group["row"] for _, group in groups])
+            coordinate_value = coordinate_value[order]
+    elif len(coordinate_value) % chain_len:
+        raise ValueError(f"{len(coordinate_value)} rows are not chains of {chain_len}")
     n_chains = len(coordinate_value) // chain_len
     vector_len = len(cols) * chain_len
     coordinate_value = np.nan_to_num(coordinate_value, nan=0.0)
@@ -197,7 +245,7 @@ def group_invariant_compare(
     cols: list[str] = BRI_COLUMNS,
     seq_compare: bool = False,
     metric: str = "chebyshev",
-):
+) -> pd.DataFrame:
     """Compare chains by their backbone rigid invariants.
 
     Computes, for every pair of chains, a structural distance from their BRI
@@ -206,9 +254,9 @@ def group_invariant_compare(
     against every other chain in *x* (pairwise, upper triangle only); when *y*
     is given, every chain in *x* is compared against every chain in *y*.
 
-    Only chains of the **same** ``chain_length`` can be compared; if *x*
-    contains chains of mixed lengths, or is empty, the function returns
-    ``None``.
+    Only chains of the **same** ``chain_length`` can be compared; if *x* and
+    *y* together contain chains of more than one length, or either is empty,
+    the function returns an empty DataFrame. Neither input is modified.
 
     :param x: DataFrame of per-residue invariants for the base set, with
         columns ``pdb_id``, ``model_id``, ``chain_id``, ``residue_id``,
@@ -229,55 +277,58 @@ def group_invariant_compare(
           :class:`sklearn.neighbors.BallTree`.
 
     :return: Pairwise results with ``distance`` and the identifiers of both
-        chains (``pdb_id1``, ``model_id1``, ``chain_id1``, ``pdb_id2``, ...).
-        When *seq_compare* is ``True``, the columns ``seq_diff``, ``seq1`` and
-        ``seq2`` are added. Returns ``None`` if the inputs are empty or contain
-        chains of mixed length.
+        chains: ``pdb_id1``, ``model_id1``, ``chain_id1`` for the chain of *x*
+        and ``pdb_id2``, ``model_id2``, ``chain_id2`` for the chain of *y* (of
+        *x* when *y* is ``None``). When *seq_compare* is ``True``, the columns
+        ``seq_diff``, ``seq1`` and ``seq2`` are added.
+    :raises ValueError: *metric* is not ``"chebyshev"`` or ``"rms"``.
     """
-    same_col = ["pdb_id", "model_id", "chain_id"]
-    seq_compare_col = ["pdb_id", "model_id", "chain_id", "seq"]
-    reduce_matrix = False
+    if metric not in _METRICS:
+        raise ValueError(f"metric must be 'chebyshev' or 'rms', got {metric!r}")
+    same_col: list[str] = list(_CHAIN_KEYS)
+    seq_compare_col: list[str] = [*_CHAIN_KEYS, "seq"]
+    reduce_matrix = y is None
     if y is None:
         y = x
-        reduce_matrix = True
 
     chains_x = extract_chain_info(x)
     chains_y = extract_chain_info(y)
-    n_base = len(chains_x)
-    n_target = len(chains_y)
-    if (n_base < 1) or (n_target < 1):  # no enough chains
+    if chains_x.empty or chains_y.empty:  # not enough chains
         return pd.DataFrame()
-    chain_lengths = list(chains_x["chain_length"].unique())
-    if len(chain_lengths) > 1:  # chain length not equal
+    chain_lengths = set(chains_x["chain_length"]) | set(chains_y["chain_length"])
+    if len(chain_lengths) > 1:  # chain lengths not equal
         return pd.DataFrame()
-    chain_length = int(chain_lengths[0])
+    chain_length = int(chain_lengths.pop())
 
-    # reshape atom coordinates in a chain into long vectors
-    base_value = coordinate_value_reshape(x, chain_length, cols)
-    search_value = coordinate_value_reshape(y, chain_length, cols)
-    # nearest-neighbour search with the requested distance metric
+    # One long vector per chain. The tree holds the chains of y and is
+    # queried with those of x, so that index 1 of a pair is x and 2 is y.
+    query_value = coordinate_value_reshape(x, chain_length, cols)
+    tree_value = coordinate_value_reshape(y, chain_length, cols)
     if metric == "chebyshev":
-        tree = cKDTree(base_value)
-        nn_res = tree.query(search_value, k=len(base_value), p=np.inf, workers=-1)
+        tree = cKDTree(tree_value)
+        nn_res = tree.query(query_value, k=len(tree_value), p=np.inf, workers=-1)
     else:  # "rms"
-        tree = BallTree(base_value, metric=get_RMSD)
-        nn_res = tree.query(search_value, k=len(base_value), return_distance=True)
+        tree = BallTree(tree_value, metric=get_RMSD)
+        nn_res = tree.query(query_value, k=len(tree_value), return_distance=True)
+    nn_res = _as_2d(nn_res, len(query_value))
 
     # Compute structural distance (BRI) comparisons
     idx_table = generate_index_table(nn_res, reduce_matrix)
-    distance_res = convert_index_table(idx_table, chains_x, chains_x, same_col)
+    distance_res = convert_index_table(idx_table, chains_x, chains_y, same_col)
 
     if not seq_compare:
         return distance_res
 
     # Also compute sequence distance comparisons
-    base_seq_value = coordinate_value_reshape(x, chain_length, ["residue_label_ascii"])
-    targ_seq_value = coordinate_value_reshape(y, chain_length, ["residue_label_ascii"])
-    seq_tree = BallTree(base_seq_value, metric="hamming")
-    nn_res_seq = seq_tree.query(targ_seq_value, k=n_base, return_distance=True)
+    query_seq_value = _sequence_codes(x, chain_length)
+    tree_seq_value = _sequence_codes(y, chain_length)
+    seq_tree = BallTree(tree_seq_value, metric="hamming")
+    nn_res_seq = seq_tree.query(
+        query_seq_value, k=len(tree_seq_value), return_distance=True
+    )
 
     idx_table_seq = generate_index_table(nn_res_seq, reduce_matrix)
-    result_seq = convert_index_table(idx_table_seq, chains_x, chains_x, seq_compare_col)
+    result_seq = convert_index_table(idx_table_seq, chains_x, chains_y, seq_compare_col)
 
     # Convert normalized Hamming distance to absolute sequence difference
     result_seq = result_seq.rename(columns={"distance": "seq_diff"})
@@ -305,8 +356,9 @@ def neighbour_distance_search_ckdtree(
     similar to this one".
 
     :param target: Per-residue BRI of one query chain (same schema as *df*).
+        It is not modified.
     :param df: Per-residue BRIs of the reference set. All chains (target
-        included) must share the same ``chain_length``.
+        included) must share the same ``chain_length``. It is not modified.
     :param seq_compare: If ``True``, also report the Hamming sequence
         difference to each neighbour. Default ``False``.
     :param cols: Invariant columns to compare on. Defaults to
@@ -330,7 +382,9 @@ def neighbour_distance_search_ckdtree(
 
     # Build kd_tree using L_infinite distance
     kd_tree = cKDTree(coordinate_value)
-    neighbours = kd_tree.query(target_value, k=n_neighbor, p=np.inf)
+    neighbours = _as_2d(
+        kd_tree.query(target_value, k=n_neighbor, p=np.inf), len(target_value)
+    )
 
     # organise output
     df_output = organise_dup_output(neighbours, chains)
@@ -339,13 +393,8 @@ def neighbour_distance_search_ckdtree(
         return df_output
 
     else:  # KNN with kd_tree and hamming distance
-        df_seq_value = coordinate_value_reshape(
-            df, chain_length, ["residue_label_ascii"]
-        )
-        target["residue_label_ascii"] = target["residue_label"].apply(ord)
-        target_seq_value = coordinate_value_reshape(
-            target, chain_length, ["residue_label_ascii"]
-        )
+        df_seq_value = _sequence_codes(df, chain_length)
+        target_seq_value = _sequence_codes(target, chain_length)
         tree = BallTree(df_seq_value, metric="hamming")
         # make distance matrix with NN
         neighbours = tree.query(target_seq_value, k=n_neighbor, return_distance=True)
@@ -371,8 +420,9 @@ def neighbour_distance_search_RMSD(
     :class:`sklearn.neighbors.BallTree`, instead of the Chebyshev distance.
 
     :param target: Per-residue BRI of one query chain (same schema as *df*).
+        It is not modified.
     :param df: Per-residue BRIs of the reference set. All chains (target
-        included) must share the same ``chain_length``.
+        included) must share the same ``chain_length``. It is not modified.
     :param seq_compare: If ``True``, also report the Hamming sequence
         difference to each neighbour. Default ``False``.
     :param cols: Invariant columns to compare on. Defaults to
@@ -404,13 +454,8 @@ def neighbour_distance_search_RMSD(
         return df_output
 
     else:  # KNN with kd_tree and hamming distance
-        df_seq_value = coordinate_value_reshape(
-            df, chain_length, ["residue_label_ascii"]
-        )
-        target["residue_label_ascii"] = target["residue_label"].apply(ord)
-        target_seq_value = coordinate_value_reshape(
-            target, chain_length, ["residue_label_ascii"]
-        )
+        df_seq_value = _sequence_codes(df, chain_length)
+        target_seq_value = _sequence_codes(target, chain_length)
         tree = BallTree(df_seq_value, metric="hamming")
         # make distance matrix with NN
         neighbours = tree.query(target_seq_value, k=n_neighbor, return_distance=True)
@@ -441,13 +486,11 @@ def get_theo_lipschitz_constant(
         :func:`get_e_lipschitz_constant` to check tightness.
     """
 
-    bri_full = get_invariant(chain.to_dataframe(backbone_only=True), angle=True)
-    bri_pert_full = get_invariant(
+    # get_invariant(..., angle=True) already holds the bond lengths and angles.
+    bri_ext = get_invariant(chain.to_dataframe(backbone_only=True), angle=True)
+    bri_ext_perturb = get_invariant(
         chain_perturbed.to_dataframe(backbone_only=True), angle=True
     )
-
-    bri_ext = invariant_ext(bri_full)
-    bri_ext_perturb = invariant_ext(bri_pert_full)
     bri_ext["h_C"] = bri_ext["length(C)"] * np.sin(np.deg2rad(bri_ext["angle(A)"]))
     bri_ext_perturb["h_C"] = bri_ext_perturb["length(C)"] * np.sin(
         np.deg2rad(bri_ext_perturb["angle(A)"])
@@ -456,7 +499,7 @@ def get_theo_lipschitz_constant(
     length_cols = ["length(N)", "length(A)", "length(C)"]
     L_val = max(
         bri_ext.loc[:, length_cols].max().max(),
-        bri_ext_perturb.loc[:length_cols].max().max(),
+        bri_ext_perturb.loc[:, length_cols].max().max(),
     )
 
     L_AC = max(bri_ext["length(C)"].max(), bri_ext_perturb["length(C)"].max())

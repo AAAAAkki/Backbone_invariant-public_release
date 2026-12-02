@@ -17,7 +17,7 @@ Function                            What it flags
 :func:`residue_continuity_check`    Missing residue numbers (chain breaks)
 :func:`residue_completeness_check`  Residues missing one of N, CA, C
 :func:`standard_residue_check`      Non-standard (non-20-amino-acid) residues
-:func:`residue_angel_check`         Residues with unusual N–Cα–C bond angles
+:func:`residue_angle_check`         Residues with unusual N–Cα–C bond angles
 ==================================  ==============================================
 
 Each ``entry_*`` counterpart applies the same check to every chain of a
@@ -32,17 +32,16 @@ from __future__ import annotations
 import itertools
 from typing import Any
 
-import pandas as pd
 import numpy as np
+import pandas as pd
 
-from .base.base_util import (
-    basic_amino_acid_20,
-    basic_amino_acid_20_s,
-    amino_acid_short,
-)
-from .base.math_base import get_distance, get_angle
+from .base.math_base import FloatArray, get_angle
 from .structure import ProteinChain, ProteinEntry, on_entry
-
+from .structure.util import (
+    ONE_LETTER_CODES,
+    STANDARD_AMINO_ACIDS,
+    STANDARD_ONE_LETTER_CODES,
+)
 
 atom: list[str] = ["N", "CA", "C", "N+1"]
 min_test_set: list[tuple[str, str]] = list(itertools.combinations(atom, 2))
@@ -185,7 +184,7 @@ def entry_residue_angel_check(
         angle. Default ``("C", "N")``.
     :return: Per-chain minimum and maximum N–Cα–C angles across the entry.
     """
-    return residue_angel_check(entry, origin, points)
+    return residue_angle_check(entry, origin, points)
 
 
 def entry_integrated_cleaning(
@@ -198,7 +197,10 @@ def entry_integrated_cleaning(
     result. This is the high-level entry point used by the ``clean`` command-line
     pipeline.
 
-    :param pdb_id: PDB identifier of the structure to clean (e.g. ``"1hho"``).
+    :param pdb_id: PDB ID (e.g. ``"1hho"``), file path or URL of the
+        structure to clean, loaded by :func:`field_check`.
+    :raises OSError: The structure cannot be read or downloaded; see
+        :func:`field_check` for the other loading errors.
     :return: A tuple ``(clean_set, dirty_set, chain_number)`` where:
 
         - *clean_set* — one row per chain that passed all checks, with
@@ -225,7 +227,7 @@ def entry_integrated_cleaning(
     if "chain_length" in dirty_set.columns:
         dirty_set = dirty_set.loc[:, DIRTY_COLS + ["chain_length"]]
     else:
-        dirty_set = dirty_set[:, DIRTY_COLS]
+        dirty_set = dirty_set.loc[:, DIRTY_COLS]
         dirty_set["chain_length"] = np.nan
 
     clean_set = cleaning_res.loc[cleaning_res["type"] == "clean"]
@@ -291,7 +293,7 @@ def integrated_chainwise_filter(
     _orig_labels = chain_df["residue_label"]
     chain_df["residue_label"] = (
         chain_df["residue_label"]
-        .map(amino_acid_short, na_action="ignore")
+        .map(ONE_LETTER_CODES, na_action="ignore")
         .fillna(_orig_labels)
     )
     full_seq = ",".join(chain_df.drop_duplicates("residue_id")["residue_label"])
@@ -432,15 +434,12 @@ def clash_check(
 
         # distance
         if symbol_names[0] != symbol_names[1]:
-            chain_group = selected_atoms.groupby("residue_id")[["x", "y", "z"]]
-            selected_atoms.loc[:, "distance"] = chain_group.diff(-1).apply(
-                get_distance, axis=1
-            )
-            del chain_group
+            steps = selected_atoms.groupby("residue_id")[["x", "y", "z"]].diff(-1)
         else:
-            selected_atoms.loc[:, "distance"] = (
-                selected_atoms[["x", "y", "z"]].diff(-1).apply(get_distance, axis=1)
-            )
+            steps = selected_atoms[["x", "y", "z"]].diff(-1)
+        selected_atoms.loc[:, "distance"] = np.linalg.norm(
+            steps.to_numpy(dtype=float), axis=1
+        )
         selected_atoms.loc[:, "atom1"] = atom1
         selected_atoms.loc[:, "atom2"] = atom2
 
@@ -496,15 +495,12 @@ def gap_check(
 
         # distance
         if symbol_names[0] != symbol_names[1]:
-            chain_group = selected_atoms.groupby("residue_id")[["x", "y", "z"]]
-            selected_atoms.loc[:, "distance"] = chain_group.diff(-1).apply(
-                get_distance, axis=1
-            )
-            del chain_group
+            steps = selected_atoms.groupby("residue_id")[["x", "y", "z"]].diff(-1)
         else:
-            selected_atoms.loc[:, "distance"] = (
-                selected_atoms[["x", "y", "z"]].diff(-1).apply(get_distance, axis=1)
-            )
+            steps = selected_atoms[["x", "y", "z"]].diff(-1)
+        selected_atoms.loc[:, "distance"] = np.linalg.norm(
+            steps.to_numpy(dtype=float), axis=1
+        )
         selected_atoms.loc[:, "atom1"] = atom1
         selected_atoms.loc[:, "atom2"] = atom2
 
@@ -588,9 +584,9 @@ def standard_residue_check(
     """
     chain = _ensure_dataframe(chain, backbone_only=True)
     if label_length == 3:
-        standard_residues = basic_amino_acid_20
+        standard_residues = STANDARD_AMINO_ACIDS
     else:
-        standard_residues = basic_amino_acid_20_s
+        standard_residues = STANDARD_ONE_LETTER_CODES
 
     non_standard = chain.loc[~chain["residue_label"].isin(standard_residues)]
     if non_standard.empty:
@@ -598,7 +594,7 @@ def standard_residue_check(
     return non_standard
 
 
-def residue_angel_check(
+def residue_angle_check(
     chain: pd.DataFrame | ProteinChain,
     origin: str = "CA",
     points: tuple[str, str] = ("C", "N"),
@@ -615,41 +611,40 @@ def residue_angel_check(
     :param points: Pair of atoms that, with *origin*, define the angle.
         Default ``("C", "N")`` — the Cα–C / Cα–N angle.
     :return: One row per chain with the ``min_angle_NAC`` and
-        ``max_angle_NAC`` values (in degrees).
+        ``max_angle_NAC`` values (in degrees). Empty when the chain has no
+        atoms.
+    :raises KeyError: If *origin* or any atom in *points* is not present in
+        the chain.
     """
     chain = _ensure_dataframe(chain, backbone_only=True)
-    dic = {"N": [4, 7], "CA": [7, 10], "C": [10, 13], "O": [13, None]}
-    residue_table = chain.pivot(
-        index=["model_id", "residue_label", "chain_id", "residue_id"],
-        columns=["atom"],
-        values=["x", "y", "z"],
-    ).reset_index()
-    residue_table.columns = [
-        "_".join(col) if col[1] else col[0] for col in residue_table.columns
-    ]
-    residue_table = (
-        residue_table.sort_values("residue_id")
-        .iloc[:, [0, 1, 2, 3, 6, 10, 14, 5, 9, 13, 4, 8, 12, 7, 11, 15]]
-        .reset_index(drop=True)
-    )
-    residue_data = residue_table.to_numpy()
-    origin_indices = dic[origin]
-    point1_indices = dic[points[0]]
-    point2_indices = dic[points[1]]
-    v_1 = (
-        residue_data[:, point1_indices[0] : point1_indices[1]]
-        - residue_data[:, origin_indices[0] : origin_indices[1]]
-    )
-    v_2 = (
-        residue_data[:, point2_indices[0] : point2_indices[1]]
-        - residue_data[:, origin_indices[0] : origin_indices[1]]
-    )
-    angles = [get_angle(v_1[i], v_2[i]) for i in range(len(v_1))]
-    residue_table = residue_table[["model_id", "chain_id"]].drop_duplicates()
-    residue_table["min_angle_NAC"] = min(angles)
-    residue_table["max_angle_NAC"] = max(angles)
+    if chain.empty:
+        return pd.DataFrame()
 
-    return residue_table
+    required_atoms = {origin, *points}
+    missing_atoms = required_atoms - set(chain["atom"].unique())
+    if missing_atoms:
+        raise KeyError(
+            f"Atoms {sorted(missing_atoms)} not found; cannot compute the angle."
+        )
+
+    residue_table = chain.pivot(
+        index=["model_id", "chain_id", "residue_id"],
+        columns="atom",
+        values=["x", "y", "z"],
+    )
+
+    def atom_xyz(atom: str) -> FloatArray:
+        """Coordinates of *atom* for every residue, as an (n, 3) array."""
+        return residue_table.xs(atom, axis=1, level="atom").to_numpy(dtype=np.float64)
+
+    v_1 = atom_xyz(points[0]) - atom_xyz(origin)
+    v_2 = atom_xyz(points[1]) - atom_xyz(origin)
+    angles = get_angle(v_1, v_2)
+
+    output = chain.iloc[[0]][["model_id", "chain_id"]].copy()
+    output["min_angle_NAC"] = min(angles)
+    output["max_angle_NAC"] = max(angles)
+    return output.reset_index(drop=True)
 
 
 @on_entry()
@@ -680,21 +675,27 @@ def field_check(entry_id: str) -> ProteinEntry | dict[str, str]:
     """Load an entry, checking that it is a usable protein structure.
 
     A thin wrapper around
-    :meth:`ProteinEntry.from_cif <bri.structure.ProteinEntry.from_cif>` that
-    returns a small ``{"pdb_id", "type"}`` dict instead of raising when the
-    entry cannot be loaded or contains no polypeptide.
+    :meth:`ProteinEntry.load <bri.structure.ProteinEntry.load>` that returns
+    a small ``{"pdb_id", "type"}`` dict instead of the entry when it
+    contains no polypeptide.
 
-    :param entry_id: PDB identifier to load.
+    Loading errors are raised, not reported as a non-protein entry: a
+    missing file, a failed download or an unreadable file says nothing about
+    what the structure contains.
+
+    :param entry_id: PDB ID, file path or URL to load; PDB-format files are
+        read as such.
     :return: The loaded :class:`~bri.structure.ProteinEntry`, or a dict with
-        ``type="Non-protein"`` if the entry is absent or non-protein.
+        ``type="Non-protein"`` if it has no polypeptide chain.
+    :raises FileNotFoundError: An explicit local path does not exist.
+    :raises OSError: A file cannot be read or a network request fails.
+    :raises InvalidFileError: The structure data is invalid.
+    :raises ValueError: *entry_id* is not a supported path, URL or ID.
     """
-    try:
-        entry = ProteinEntry.from_cif(entry_id)
-        if not entry.peptide:
-            return {"pdb_id": entry_id, "type": "Non-protein"}
-        return entry
-    except Exception:
+    entry = ProteinEntry.load(entry_id)
+    if not entry.peptide:
         return {"pdb_id": entry_id, "type": "Non-protein"}
+    return entry
 
 
 def main_chain_check(file_dict: dict[str, Any]) -> bool:
@@ -748,15 +749,18 @@ def sort_dirty_residues(
         may carry a ``type`` label).
     :return: A single DataFrame with one row per rejected residue, sorted by
         ``residue_id`` and carrying the standard dirty columns (``DIRTY_COLS``
-        plus ``chain_length``).
+        plus ``chain_length``). ``pdb_id`` is only present when the inputs
+        carry it — per-chain frames leave it to
+        :func:`~bri.structure.on_entry` to insert at the entry level.
     """
     dirty = pd.concat(dirty_set, ignore_index=True)
     if dirty.empty:
         return dirty
+    available = [col for col in DIRTY_COLS if col in dirty.columns]
     if "chain_length" in dirty.columns:
-        dirty = dirty.loc[:, DIRTY_COLS + ["chain_length"]]
+        dirty = dirty.loc[:, available + ["chain_length"]]
     else:
-        dirty = dirty.loc[:, DIRTY_COLS]
+        dirty = dirty.loc[:, available]
         dirty["chain_length"] = np.nan
     _ = dirty.drop_duplicates(
         subset=["model_id", "chain_id", "residue_id"], inplace=True

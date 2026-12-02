@@ -6,7 +6,7 @@ be read in order — each one builds on the previous.
 1. **[examples-part1.ipynb](examples-part1.ipynb)** — *Loading structures & computing invariants.*
 
    Load a protein structure (by PDB ID, file path, or URL), inspect its chains and
-   residues, compute the Backbone Rigid Invariant (BRI) and Local Angle Invariant
+   residues, compute the Backbone Rigid Invariant (BRI) and Length Angle Invariant
    (LAI), and visualise a single chain with the Backbone Invariant Diagram (BID) and
    Backbone Invariant Barcode (BIB).
 
@@ -23,13 +23,14 @@ be read in order — each one builds on the previous.
 
 ## Usage
 
-> Make sure Python ≥ 3.10 is available and the dependencies in
-> [requirements.txt](../requirements.txt) (or the `bri` package) are installed.
+> Install the `bri` package first; pip installs its dependencies along with it.
+> See [Getting started](../README.md#getting-started) in the main README for the
+> supported Python versions.
 
 Run a notebook with:
 
 ```bash
-jupyter notebook tutorial-1.ipynb
+jupyter notebook examples-part1.ipynb
 ```
 
 or open it in [JupyterLab](https://jupyter.org/) / VS Code / Google Colab.

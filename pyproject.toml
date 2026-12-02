@@ -7,37 +7,74 @@ name = "backbone-rigid-invariant"
 description = "Descriptors of proteins based on geometry (complete rigid invariants)."
 readme = "README.md"
 requires-python = ">=3.10"
-license = {text = "CC-BY-NC-SA-4.0"}
-dynamic = ["version", "dependencies"]
+license = { text = "CC-BY-NC-SA-4.0" }
+dynamic = ["version"]
 keywords = [
-    "isometry invariant", "geometric data science", "protein", "distance"
+  "isometry invariant",
+  "geometric data science",
+  "protein",
+  "distance",
 ]
-authors = [{name = "Ziqiu Jiang", email = "jiangziqiu02@gmail.com"}]
-maintainers = [{name = "Ziqiu Jiang", email = "jiangziqiu02@gmail.com"}]
+authors = [{ name = "Ziqiu Jiang", email = "jiangziqiu02@gmail.com" }]
+maintainers = [{ name = "Ziqiu Jiang", email = "jiangziqiu02@gmail.com" }]
 classifiers = [
-    "Development Status :: 4 - Beta",
-    "Intended Audience :: Science/Research",
-    "License :: Other/Proprietary License",
-    "Natural Language :: English",
-    "Operating System :: OS Independent",
-    "Programming Language :: Python",
-    "Programming Language :: Python :: 3",
-    "Topic :: Scientific/Engineering :: Bio-Informatics",
-    "Topic :: Scientific/Engineering :: Mathematics"
+  "Development Status :: 4 - Beta",
+  "Intended Audience :: Science/Research",
+  "License :: Other/Proprietary License",
+  "Natural Language :: English",
+  "Operating System :: OS Independent",
+  "Programming Language :: Python",
+  "Programming Language :: Python :: 3",
+  "Topic :: Scientific/Engineering :: Bio-Informatics",
+  "Topic :: Scientific/Engineering :: Mathematics",
+]
+# Lower bounds: the oldest versions the tests pass with on Python 3.10, or a
+# release with a security fix (requests, tqdm). Upper bounds only where a
+# newer major release is known or likely to break something.
+dependencies = [
+  # 1.2 is the last release for Python 3.10; 1.3-1.6 need Python 3.11 and
+  # 1.7+ need 3.12, so pip installs the newest one that runs. The readers
+  # rely on its file-format internals, so the next major is not allowed.
+  "biotite>=1.2,<3",
+  "click>=8.3.3",
+  "matplotlib>=3.7",
+  "msgpack>=1.0.3",
+  "numpy>=1.25",
+  "pandas>=2.0,<3",
+  "requests>=2.32",
+  "scikit-learn>=1.3",
+  "scipy>=1.13",
+  "tqdm>=4.66.3",
 ]
 
 [tool.setuptools.packages.find]
 where = ["src"]
 
 [tool.setuptools.dynamic]
-version = {attr = "bri.__version__"}
-dependencies = {file = "requirements.txt"}
+version = { attr = "bri.__version__" }
 
-[tool.black]
-target-version = ["py310", "py311", "py312"]
+[tool.ruff]
+line-length = 88
+target-version = "py310"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "--strict-markers"
+markers = ["network: requires internet access (skip with -m 'not network')"]
 
 [project.optional-dependencies]
-dev = ["pytest", "sphinx", "git-cliff", "sphinx-mdinclude"]
+# The documentation: Sphinx, its theme and extensions, and plotly for the
+# k-d tree tutorial, which runs when the docs are built.
+docs = [
+  "myst-nb>=1.1",
+  "plotly>=5.0",
+  "sphinx>=8.1",
+  "sphinx-book-theme>=1.1",
+  "sphinx-click>=6.0",
+  "sphinx-copybutton>=0.5",
+  "sphinx-design>=0.6",
+]
+dev = ["pytest", "git-cliff", "backbone-rigid-invariant[docs]"]
 parquet = ["pyarrow>=22.0.0"]
 
 [project.urls]

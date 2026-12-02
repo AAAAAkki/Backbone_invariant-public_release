@@ -38,7 +38,7 @@ For more information and documentation, visit:
 https://backbone-rigid-invariant.readthedocs.io
 """
 
-__version__ = "1.3.2"
+__version__ = "1.4.0"
 __author__ = "Ziqiu Jiang"
 __maintainer__ = "Ziqiu Jiang"
 __email__ = "jiangziqiu02@gmail.com"
@@ -66,4 +66,4 @@ def __getattr__(name: str):
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
-from .structure import Residue, ProteinChain, ProteinEntry
+from .structure import ProteinChain, ProteinEntry, Residue

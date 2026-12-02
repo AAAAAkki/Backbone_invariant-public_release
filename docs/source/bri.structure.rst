@@ -1,6 +1,22 @@
-bri.structure module
-====================
+bri.structure
+=============
 
 .. automodule:: bri.structure
-   :members:
-   :exclude-members: on_entry, detect_bonds, perturb_chain, detect_disulfide_bonds
+
+.. currentmodule:: bri.structure
+
+Classes
+-------
+
+.. autosummary::
+   :toctree: generated
+   :nosignatures:
+
+   ProteinEntry
+   ProteinChain
+   Residue
+   Atom
+   Bond
+
+The format helpers and bri's copy of the Chemical Component Dictionary have
+pages of their own: :mod:`bri.structure.util` and :mod:`bri.structure.ccd`.

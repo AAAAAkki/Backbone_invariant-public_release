@@ -1,9 +1,11 @@
 """Low-level vector geometry helpers used across the package.
 
-Pure, allocation-light functions for the small set of operations the invariant
-computation needs repeatedly: distances, dot/cross products, vector norms,
-bond angles, torsion (dihedral) angles, and the law of cosines. They operate
-on 1-D NumPy arrays (or array-likes) and return plain floats or arrays.
+Pure functions for the small set of operations the invariant computation
+needs repeatedly: distances, vector norms, bond angles, torsion (dihedral)
+angles, local frames, and the law of cosines. :func:`get_angle` and
+:func:`get_dihedral_angle` take one vector each or arrays of vectors as rows,
+so that a whole chain is computed in one call; :func:`local_frames` and
+:func:`in_frames` work on rows.
 """
 
 from typing import Any
@@ -11,10 +13,16 @@ from typing import Any
 import numpy as np
 import numpy.typing as npt
 
-#: Type alias for a 1-D array of floating-point coordinates.
+#: Type alias for an array of floating-point values, such as coordinates.
 FloatArray = npt.NDArray[np.floating[Any]]
 #: Type alias for a 1-D array of integers.
 IntArray = npt.NDArray[np.integer[Any]]
+#: Type alias for a 1-D array of booleans.
+BoolArray = npt.NDArray[np.bool_]
+#: Type alias for a 1-D array of strings.
+StrArray = npt.NDArray[np.str_]
+#: Type alias for a 1-D array of numbers, strings, booleans or Python objects.
+DataArray = npt.NDArray[np.number[Any] | np.str_ | np.object_ | np.bool_]
 
 
 def get_distance(data_list: list[float]) -> float:
@@ -53,26 +61,6 @@ def get_norm_strength(data_list: list[float]) -> np.floating[Any]:
     return 27 * np.prod([p - i for i in data_list]) / (p**3)
 
 
-def dot_product(v1: FloatArray, v2: FloatArray) -> float:
-    """Dot (scalar) product of two vectors.
-
-    :param v1: 1-D coordinate vector.
-    :param v2: 1-D coordinate vector of equal length.
-    :return: The dot product ``v1 · v2``.
-    """
-    return np.dot(v1, v2)
-
-
-def cross_product(v1: FloatArray, v2: FloatArray) -> FloatArray:
-    """Cross (vector) product of two 3-D vectors.
-
-    :param v1: 1-D three-component vector.
-    :param v2: 1-D three-component vector.
-    :return: The vector ``v1 × v2`` (shape ``(3,)``).
-    """
-    return np.cross(v1, v2)
-
-
 def vector_norm(vector: FloatArray) -> np.floating[Any]:
     """Return the Euclidean length of a vector.
 
@@ -93,45 +81,96 @@ def vector_round(n: FloatArray, decimal: int = 3) -> FloatArray:
     return n
 
 
-def get_angle(v1: FloatArray, v2: FloatArray) -> float:
+def get_angle(v1: FloatArray, v2: FloatArray) -> Any:
     """Angle between two vectors, in degrees.
 
-    :param v1: 1-D coordinate vector originating from the shared point.
-    :param v2: 1-D coordinate vector originating from the shared point.
-    :return: The angle in ``[0, 180]`` degrees, or ``NaN`` if either vector is
-        the zero vector.
+    *v1* and *v2* are one vector each, shape ``(3,)``, or arrays of vectors as
+    rows, shape ``(n, 3)``, paired row by row.
+
+    :param v1: Vector(s) originating from the shared point.
+    :param v2: Vector(s) originating from the shared point, of the shape of
+        *v1*.
+    :return: The angle in ``[0, 180]`` degrees, or ``NaN`` where either
+        vector is the zero vector: a number for one pair of vectors, an array
+        of *n* angles for rows.
     """
-    v1_norm, v2_norm = vector_norm(v1), vector_norm(v2)
-    if not all([v1_norm, v2_norm]):
-        return np.nan
+    v1, v2 = np.asarray(v1), np.asarray(v2)
+    norms = np.linalg.norm(v1, axis=-1) * np.linalg.norm(v2, axis=-1)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        cosines = np.einsum("...i,...i->...", v1, v2) / norms
+        angles = np.degrees(np.arccos(cosines))
+    return np.where(norms == 0, np.nan, angles)[()]
 
-    cos = dot_product(v1, v2) / (v1_norm * v2_norm)
-    return np.rad2deg(np.arccos(cos))
 
-
-def get_dihedral_angle(v1: FloatArray, v2: FloatArray, v3: FloatArray) -> float:
+def get_dihedral_angle(v1: FloatArray, v2: FloatArray, v3: FloatArray) -> Any:
     """Dihedral (torsion) angle defined by three consecutive bond vectors.
 
     For four sequential points ``p1, p2, p3, p4`` the bond vectors are
     ``v1 = p2 - p1``, ``v2 = p3 - p2``, ``v3 = p4 - p3``; this function returns
     the torsion angle of the plane ``(v1, v2)`` against the plane ``(v2, v3)``.
+    Each argument is one vector, shape ``(3,)``, or an array of vectors as
+    rows, shape ``(n, 3)``, for *n* torsions at once.
 
-    :param v1: First consecutive 1-D bond vector.
-    :param v2: Second consecutive 1-D bond vector.
-    :param v3: Third consecutive 1-D bond vector.
+    :param v1: First consecutive bond vector(s).
+    :param v2: Second consecutive bond vector(s), the axis of the torsion.
+    :param v3: Third consecutive bond vector(s).
     :return: The dihedral angle in degrees, in the range ``(-180, 180]``, or
-        ``NaN`` if any vector is the zero vector.
+        ``NaN`` where any vector is the zero vector: a number for one torsion,
+        an array of *n* angles for rows.
     """
-    if not all([vector_norm(v) for v in (v1, v2, v3)]):
-        return np.nan
+    v1, v2, v3 = np.asarray(v1), np.asarray(v2), np.asarray(v3)
+    n1, n2 = np.cross(v1, v2), np.cross(v2, v3)
+    middle = np.linalg.norm(v2, axis=-1)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        y = np.einsum("...i,...i->...", np.cross(n1, n2), v2) / middle
+        torsions = np.degrees(np.arctan2(y, np.einsum("...i,...i->...", n1, n2)))
+    zero = (
+        (np.linalg.norm(v1, axis=-1) == 0)
+        | (middle == 0)
+        | (np.linalg.norm(v3, axis=-1) == 0)
+    )
+    return np.where(zero, np.nan, torsions)[()]
 
-    norm_p1, norm_p2 = cross_product(v1, v2), cross_product(v2, v3)
-    p1_x_p2 = cross_product(norm_p1, norm_p2)
 
-    y = dot_product(p1_x_p2, v2) * (1.0 / vector_norm(v2))
-    x = dot_product(norm_p1, norm_p2)
+def local_frames(
+    origin: FloatArray, first: FloatArray, second: FloatArray
+) -> FloatArray:
+    """Right-handed orthonormal frames of points, from two other points each.
 
-    return np.degrees(np.arctan2(y, x))
+    The frame of row *i* has its first axis ``e1`` from ``origin[i]`` towards
+    ``first[i]``, its second axis ``e2`` from ``origin[i]`` towards
+    ``second[i]`` made orthogonal to ``e1`` (Gram–Schmidt), and its third axis
+    ``e3 = e1 × e2``. The BRI uses the frame of each residue from its CA (the
+    origin), N (first) and C (second) atoms.
+
+    :param origin: The origins of the frames, as rows: shape ``(n, 3)``.
+    :param first: The points that set ``e1``, shape ``(n, 3)``.
+    :param second: The points that set the plane of ``e1`` and ``e2``, shape
+        ``(n, 3)``.
+    :return: The frames, shape ``(n, 3, 3)``: ``frames[i]`` holds ``e1``,
+        ``e2`` and ``e3`` as rows. NaN where a point is missing (NaN).
+    """
+    v1 = first - origin
+    v2 = second - origin
+    projection = np.einsum("...i,...i->...", v1, v2) / np.einsum(
+        "...i,...i->...", v1, v1
+    )
+    v2 = v2 - projection[..., None] * v1
+    e1 = v1 / np.linalg.norm(v1, axis=-1)[..., None]
+    e2 = v2 / np.linalg.norm(v2, axis=-1)[..., None]
+    return np.stack([e1, e2, np.cross(e1, e2)], axis=-2)
+
+
+def in_frames(vectors: FloatArray, frames: FloatArray) -> FloatArray:
+    """Coordinates of each vector in the frame of the same row.
+
+    :param vectors: Vectors as rows, shape ``(n, 3)``.
+    :param frames: Frames as :func:`local_frames` returns them, shape
+        ``(n, 3, 3)``.
+    :return: Shape ``(n, 3)``: the components of ``vectors[i]`` along ``e1``,
+        ``e2`` and ``e3`` of ``frames[i]``.
+    """
+    return np.einsum("...j,...kj->...k", vectors, frames)
 
 
 def hamming_distance(str1: str, str2: str) -> tuple[int, tuple[str, str]]:
@@ -162,7 +201,7 @@ def hamming_distance(str1: str, str2: str) -> tuple[int, tuple[str, str]]:
     return count, (chain_dif1, chain_dif2)
 
 
-def random_matrix(shape: list[int] | tuple, epsilon: float) -> FloatArray:
+def random_matrix(shape: list[int] | tuple[int, ...], epsilon: float) -> FloatArray:
     """Random perturbation matrix with bounded row norms.
 
     Each row is a random direction on the unit sphere scaled so that its length

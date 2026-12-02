@@ -1,0 +1,118 @@
+# Release bri when a version tag is pushed:
+#
+# The tag must match bri.__version__ and CITATION.cff, and
+# docs/source/release_notes.md must have a "## x.x.x" section, which becomes
+# the text of the GitHub Release. Nothing is published unless the tests pass.
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Check the version, build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Check that the tag matches the version
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          code=$(sed -n 's/^__version__ = "\(.*\)"$/\1/p' src/bri/__init__.py)
+          cff=$(sed -n 's/^version: "\(.*\)"$/\1/p' CITATION.cff)
+          echo "Tag: $GITHUB_REF_NAME, bri.__version__: $code, CITATION.cff: $cff"
+          if [ "$version" != "$code" ] || [ "$version" != "$cff" ]; then
+            echo "::error::The tag $GITHUB_REF_NAME does not match bri.__version__ ($code) and CITATION.cff ($cff)."
+            exit 1
+          fi
+      - name: Extract the release notes
+        # The lines between "## <version>" and the next "## " heading. The
+        # empty string makes awk compare text, so that 1.4 never equals 1.40.
+        run: |
+          awk -v version="${GITHUB_REF_NAME#v}" '
+            /^## / { if (found) exit; found = ($2 == version ""); next }
+            found
+          ' docs/source/release_notes.md > release-notes.md
+          if ! grep -q '[^[:space:]]' release-notes.md; then
+            echo "::error::docs/source/release_notes.md has no \"## ${GITHUB_REF_NAME#v}\" section."
+            exit 1
+          fi
+      # setup-uv publishes no major-version tags (such as v10) after v7, so
+      # pin a release by its commit, as its README does.
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          # What gets published is built from scratch, never from a cache.
+          enable-cache: false
+      - name: Build
+        # The sdist first, then the wheel from the sdist, so that a file which
+        # MANIFEST.in leaves out of the sdist is missing from the wheel too.
+        run: uv build
+      - name: Smoke-test the wheel
+        # The tests run on the source tree; this installs the wheel on its own
+        # and reads the data files shipped in it (ccd.npz, pdb_entries.txt).
+        run: |
+          uv venv --python 3.13 /tmp/smoke
+          uv pip install --python /tmp/smoke/bin/python dist/*.whl
+          /tmp/smoke/bin/bri --help > /dev/null
+          /tmp/smoke/bin/python - <<'EOF'
+          from bri.entry_lists import entry_list_info
+          from bri.structure.ccd import ccd_info
+          print(ccd_info())
+          print(entry_list_info("pdb"))
+          EOF
+      - uses: actions/upload-artifact@v7
+        with:
+          name: dist
+          path: dist/
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release-notes
+          path: release-notes.md
+
+  tests:
+    needs: build
+    uses: ./.github/workflows/tests.yml
+
+  publish-pypi:
+    name: Publish to PyPI
+    needs: [build, tests]
+    runs-on: ubuntu-latest
+    environment:
+      name: pypi
+      url: https://pypi.org/p/backbone-rigid-invariant
+    permissions:
+      # Trusted Publishing: proves to PyPI that the upload comes from here.
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dist
+          path: dist/
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+
+  github-release:
+    name: Create the GitHub Release
+    # After PyPI, so that a failed upload leaves no Release for a version that
+    # cannot be installed. Fix the cause and re-run the failed jobs.
+    needs: publish-pypi
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: dist
+          path: dist/
+      - uses: actions/download-artifact@v8
+        with:
+          name: release-notes
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: >-
+          gh release create "$GITHUB_REF_NAME" dist/*
+          --verify-tag --title "$GITHUB_REF_NAME" --notes-file release-notes.md

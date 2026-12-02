@@ -1,0 +1,47 @@
+# Run the tests at both ends of what pyproject.toml allows: the oldest Python
+# with the oldest dependency versions, and the newest Python with the newest.
+name: tests
+
+on:
+  # Branches only: for a version tag, release.yml runs these tests itself.
+  push:
+    branches: ["**"]
+  pull_request:
+  # Lets release.yml run the tests before it publishes anything.
+  workflow_call:
+
+jobs:
+  test:
+    name: Python ${{ matrix.python-version }}, ${{ matrix.resolution }} versions
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Python 3.10 can only use biotite 1.2 (BinaryCIF workaround active),
+          # with NumPy 1 at the lowest and NumPy 2 at the highest versions.
+          - python-version: "3.10"
+            resolution: lowest-direct
+          # Newest Python: biotite 2, NumPy 2. biotraj (required by biotite)
+          # has no wheels for 3.14 yet and is compiled from source here.
+          - python-version: "3.14"
+            resolution: highest
+    steps:
+      - uses: actions/checkout@v7
+      # setup-uv publishes no major-version tags (such as v10) after v7, so
+      # pin a release by its commit, as its README does.
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          python-version: ${{ matrix.python-version }}
+          activate-environment: true
+      - name: Install
+        # -r pyproject.toml makes the dependencies direct requirements, which
+        # "lowest-direct" resolves to their lowest allowed versions.
+        run: >-
+          uv pip install --resolution ${{ matrix.resolution }}
+          -r pyproject.toml -e . "pytest>=8"
+      - name: Show versions
+        run: uv pip list
+      - name: Test
+        # Tests marked "network" download files from RCSB and are left out.
+        run: python -m pytest -m "not network" tests/

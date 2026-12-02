@@ -70,6 +70,10 @@ instance/
 
 # Sphinx documentation
 docs/build/
+# Written by the docs build: copies of the example notebooks, and the pages
+# that autosummary generates.
+docs/source/tutorials/
+docs/source/generated/
 
 # PyBuilder
 .pybuilder/
@@ -169,6 +173,13 @@ cython_debug/
 *.pdf
 *.cprofile
 *.zip
+*.slurm
 Figures/
 redundant/
-*.slurm
+plans/
+
+# The CSM entry list, built locally with `bri fetch csm` (16 MB).
+src/bri/data/csm_entries.txt
+
+# Local inputs and analysis lists; bri fetch builds the entry lists into src/bri/data.
+data_list/

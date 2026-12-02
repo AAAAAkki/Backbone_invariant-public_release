@@ -1,0 +1,61 @@
+data_ZN
+#
+_chem_comp.id                                    ZN
+_chem_comp.name                                  "ZINC ION"
+_chem_comp.type                                  NON-POLYMER
+_chem_comp.one_letter_code                       ?
+_chem_comp.pdbx_release_status                   REL
+_chem_comp.pdbx_modified_date                    2011-06-04
+#
+data_AAA
+#
+_chem_comp.id                                    AAA
+_chem_comp.name                                  "test amino acid"
+_chem_comp.type                                  "L-PEPTIDE LINKING"
+_chem_comp.one_letter_code                       X
+_chem_comp.pdbx_release_status                   REL
+_chem_comp.pdbx_modified_date                    2024-01-02
+#
+loop_
+_chem_comp_bond.comp_id
+_chem_comp_bond.atom_id_1
+_chem_comp_bond.atom_id_2
+_chem_comp_bond.value_order
+_chem_comp_bond.pdbx_aromatic_flag
+AAA N  CA SING N
+AAA CA C  SING N
+AAA C  O  DOUB N
+#
+data_BNZ
+#
+_chem_comp.id                                    BNZ
+_chem_comp.name                                  "benzene (α test)"
+_chem_comp.type                                  NON-POLYMER
+_chem_comp.one_letter_code                       ?
+_chem_comp.pdbx_release_status                   REL
+_chem_comp.pdbx_modified_date                    2025-05-06
+#
+loop_
+_chem_comp_bond.comp_id
+_chem_comp_bond.atom_id_1
+_chem_comp_bond.atom_id_2
+_chem_comp_bond.value_order
+_chem_comp_bond.pdbx_aromatic_flag
+BNZ C1 C2 DOUB Y
+BNZ C2 C3 SING Y
+#
+data_OLD
+#
+_chem_comp.id                                    OLD
+_chem_comp.name                                  "obsolete component"
+_chem_comp.type                                  "DNA LINKING"
+_chem_comp.one_letter_code                       ?
+_chem_comp.pdbx_release_status                   OBS
+_chem_comp.pdbx_modified_date                    2009-01-01
+#
+_chem_comp_bond.comp_id                          OLD
+_chem_comp_bond.atom_id_1                        C1
+_chem_comp_bond.atom_id_2                        NA
+_chem_comp_bond.value_order                      SING
+_chem_comp_bond.pdbx_aromatic_flag               N
+#
